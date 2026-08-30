@@ -336,7 +336,7 @@ module Net
     # Constructs proper parameters from arguments
     def POP3.create_ssl_params(verify_or_params = {}, certs = nil)
       begin
-        params = verify_or_params.to_hash
+        params = verify_or_params.to_hash.dup
       rescue NoMethodError
         params = {}
         params[:verify_mode] = verify_or_params
@@ -360,22 +360,26 @@ module Net
     #
     # see also POP3.enable_ssl
     def POP3.ssl_params
-      return @ssl_params
+      if instance_variable_defined?(:@ssl_params)
+        @ssl_params
+      elsif superclass.respond_to?(:ssl_params)
+        superclass.ssl_params
+      end
     end
 
     # returns +true+ if POP3.ssl_params is set
     def POP3.use_ssl?
-      return !@ssl_params.nil?
+      return !ssl_params.nil?
     end
 
     # returns whether verify_mode is enable from POP3.ssl_params
     def POP3.verify
-      return @ssl_params[:verify_mode]
+      return ssl_params[:verify_mode]
     end
 
     # returns the :ca_file or :ca_path from POP3.ssl_params
     def POP3.certs
-      return @ssl_params[:ca_file] || @ssl_params[:ca_path]
+      return ssl_params[:ca_file] || ssl_params[:ca_path]
     end
 
     #
@@ -416,7 +420,7 @@ module Net
     # This method does *not* open the TCP connection.
     def initialize(addr, port = nil, isapop = false)
       @address = addr
-      @ssl_params = POP3.ssl_params
+      @ssl_params = self.class.ssl_params&.dup
       @port = port
       @apop = isapop
 
@@ -484,6 +488,7 @@ module Net
     #
     def set_debug_output(arg)
       @debug_output = arg
+      @socket.debug_output = arg if @socket
     end
 
     # The address to connect to.
@@ -702,6 +707,7 @@ module Net
       mails().each do |m|
         m.instance_eval {
           @deleted = false
+          @uid_fetched = false if @uid.nil?
         }
       end
     end
@@ -750,6 +756,7 @@ module Net
       @command = cmd
       @deleted = false
       @uid = nil
+      @uid_fetched = false
     end
 
     # The sequence number of the message on the server.
@@ -875,7 +882,7 @@ module Net
     #
     # This method raises a POPError if an error occurs.
     def unique_id
-      return @uid if @uid
+      return @uid if @uid_fetched
       @pop.set_all_uids
       @uid
     end
@@ -884,6 +891,7 @@ module Net
 
     def uid=(uid)   #:nodoc: internal use only
       @uid = uid
+      @uid_fetched = true
     end
 
   end   # class POPMail
@@ -987,13 +995,20 @@ module Net
     private
 
     def getok(fmt, *fargs)
-      @socket.writeline sprintf(fmt, *fargs)
+      @socket.writeline validate_line(sprintf(fmt, *fargs))
       check_response(recv_response())
     end
 
     def get_response(fmt, *fargs)
-      @socket.writeline sprintf(fmt, *fargs)
+      @socket.writeline validate_line(sprintf(fmt, *fargs))
       recv_response()
+    end
+
+    def validate_line(line)
+      if /[\r\n]/.match?(line)
+        raise ArgumentError, "POP3 command cannot include CR/LF"
+      end
+      line
     end
 
     def recv_response
